@@ -7,7 +7,7 @@ import dev.minios.tgwsproxy.proxy.RoutePhase
 internal enum class ConnectionSummary {
     WAITING_FOR_NETWORK_STATE, OFFLINE, CHECKING, CAPTIVE_PORTAL, BLOCKED, UNCERTAIN,
     WAITING_FOR_TELEGRAM, WORKING, WAITING_FOR_DATA, CONNECTING, RETRYING, UNREACHABLE, DEGRADED,
-    SEARCHING_ALTERNATE_ROUTE,
+    SEARCHING_ALTERNATE_ROUTE, NETWORK_UNRESPONSIVE,
 }
 
 internal fun presentConnectivity(snapshot: ConnectivitySnapshot): ConnectionSummary {
@@ -18,6 +18,9 @@ internal fun presentConnectivity(snapshot: ConnectivitySnapshot): ConnectionSumm
         snapshot.network == NetworkStatus.CHECKING -> ConnectionSummary.CHECKING
         snapshot.network == NetworkStatus.CAPTIVE_PORTAL -> ConnectionSummary.CAPTIVE_PORTAL
         snapshot.network == NetworkStatus.BLOCKED -> ConnectionSummary.BLOCKED
+        // Before WORKING: old connections may still trickle while new ones cannot get through
+        // (seen 2026-12-22 on an overloaded mobile cell), so "working" would mislead.
+        snapshot.networkUnresponsive -> ConnectionSummary.NETWORK_UNRESPONSIVE
         responding && snapshot.exhausted.isNotEmpty() -> ConnectionSummary.DEGRADED
         responding -> ConnectionSummary.WORKING
         // Before UNCERTAIN/UNREACHABLE: the usual Cloudflare address failed and alternates are

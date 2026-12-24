@@ -74,6 +74,7 @@ class TgWsProxyServer(
             return
         }
         networkEpoch = epoch
+        ProxyStats.recentHandshakes.reset() // the warning is about the current network
         tcpFallback.reset(enabled = running.get() && !stopRequested.get())
         Log.i(TAG, "Network changed, rebuilding WebSocket pool")
         bridge.resetState()
@@ -192,6 +193,7 @@ class TgWsProxyServer(
                 while (isActive) {
                     delay(CF_RECHECK_POLL_MS)
                     try {
+                        bridge.refreshNetworkHealth()
                         bridge.recheckCfTransport(config)
                     } catch (e: CancellationException) {
                         throw e
@@ -434,6 +436,7 @@ class TgWsProxyServer(
                     Log.w(TAG, "Invalid handshake from $clientAddr (total bad: $count)")
                 }
                 ProxyStats.connectionsBad.incrementAndGet()
+                ProxyStats.recentHandshakes.record(ok = false)
                 DiagnosticLogger.event(
                     "handshake_rejected",
                     "total" to count,
@@ -445,11 +448,20 @@ class TgWsProxyServer(
                     "tag" to MtProtoCrypto.peekProtoTag(initData, config.secretBytes())?.let { "%08x".format(it) },
                     "fakeTls" to config.fakeTlsDomain.isNotBlank(),
                 )
-                // Drain connection (matching Python behavior to avoid connection reset)
+                // Drain connection (matching Python behavior to avoid connection reset), bounded
+                // to 64 KiB and 10 s in all, after crim50n v2.1.3: a client that keeps sending
+                // must not hold the handler.
                 try {
                     val drainBuf = ByteArray(4096)
                     clientSocket.soTimeout = 5_000
-                    while (input.read(drainBuf) > 0) { /* drain */ }
+                    SetupDeadline.bounded(DRAIN_TIMEOUT_MS, close = { clientSocket.close() }) {
+                        var drained = 0
+                        while (drained < DRAIN_LIMIT_BYTES) {
+                            val n = input.read(drainBuf)
+                            if (n <= 0) break
+                            drained += n
+                        }
+                    }
                 } catch (_: Exception) {}
                 return
             }
@@ -460,6 +472,7 @@ class TgWsProxyServer(
             val absDc = if (rawDc >= 10000) rawDc - 10000 else rawDc
             val isMedia = dcIndex < 0
             DiagnosticLogger.event("handshake_ok", "dc" to absDc, "media" to isMedia)
+            ProxyStats.recentHandshakes.record(ok = true)
 
             if (globalVerbose) {
                 Log.d(TAG, "Handshake OK: DC=$dcIndex (abs=$absDc, media=$isMedia) from $clientAddr")
@@ -541,6 +554,8 @@ class TgWsProxyServer(
                 Log.d(TAG, "Handshake timeout: $clientAddr")
             }
             DiagnosticLogger.event("handshake_timeout")
+        } catch (e: NoRouteException) {
+            // Skipped without dialing while the phone has no route (Bridge logs a summary).
         } catch (e: Exception) {
             if (globalVerbose) {
                 Log.w(TAG, "Client handler error ($clientAddr): ${cfTransportErrorForLog(e)}")
@@ -599,6 +614,8 @@ class TgWsProxyServer(
         var globalVerbose: Boolean = false
 
         private const val CF_RECHECK_POLL_MS = 60_000L
+        private const val DRAIN_LIMIT_BYTES = 64 * 1024
+        private const val DRAIN_TIMEOUT_MS = 10_000L
     }
 }
 

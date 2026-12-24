@@ -216,8 +216,8 @@ fun MainScreen(
                 AnimatedVisibility(
                     visible =
                         shouldWarnRejectedConnections(
-                            total = stats.connectionsTotal,
-                            rejected = stats.connectionsBad,
+                            total = stats.recentHandshakes,
+                            rejected = stats.recentRejected,
                         ),
                     enter = fadeIn() + expandVertically(),
                     exit = fadeOut() + shrinkVertically(),
@@ -339,6 +339,7 @@ private fun ConnectivityCard(snapshot: ConnectivitySnapshot) {
             ConnectionSummary.BLOCKED -> TablerIcons.Ban
             ConnectionSummary.UNREACHABLE -> TablerIcons.AlertCircle
             ConnectionSummary.CAPTIVE_PORTAL,
+            ConnectionSummary.NETWORK_UNRESPONSIVE,
             ConnectionSummary.DEGRADED -> TablerIcons.AlertTriangle
             else -> TablerIcons.Network
         }
@@ -358,6 +359,7 @@ private fun ConnectivityCard(snapshot: ConnectivitySnapshot) {
             ConnectionSummary.UNREACHABLE -> R.string.connectivity_unreachable
             ConnectionSummary.DEGRADED -> R.string.connectivity_degraded
             ConnectionSummary.SEARCHING_ALTERNATE_ROUTE -> R.string.connectivity_searching_alternate
+            ConnectionSummary.NETWORK_UNRESPONSIVE -> R.string.connectivity_network_unresponsive
         }
     Card(
         modifier = Modifier.fillMaxWidth(),

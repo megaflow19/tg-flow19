@@ -41,6 +41,7 @@
     <string name="connectivity_unreachable">Не удаётся подключиться к Telegram.</string>
     <string name="connectivity_degraded">Некоторые подключения Telegram недоступны.</string>
     <string name="connectivity_searching_alternate">Обычный адрес Cloudflare не отвечает. Ищем обходной путь… Это может занять 40–75 секунд.</string>
+    <string name="connectivity_network_unresponsive">Сеть почти не пропускает трафик: не отвечают ни Cloudflare, ни Telegram. Возможно, слабый или перегруженный сигнал (много людей вокруг, подвал). Приложение продолжает пробовать и подключится, как только сеть оживёт.</string>
 
     <!-- Stats -->
     <string name="stats_connections">Соединения</string>

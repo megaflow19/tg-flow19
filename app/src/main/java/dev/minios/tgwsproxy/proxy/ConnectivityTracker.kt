@@ -1,5 +1,6 @@
 package dev.minios.tgwsproxy.proxy
 
+import dev.minios.tgwsproxy.diagnostics.DiagnosticLogger
 import java.net.Socket
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -34,6 +35,8 @@ data class ConnectivitySnapshot(
      * the Wi-Fi gateway, the SIM subscription, etc. Null when nothing stable is known.
      */
     val networkKey: String? = null,
+    /** Several Cloudflare addresses timed out in a row and nothing worked: the network is barely passing traffic. */
+    val networkUnresponsive: Boolean = false,
 ) {
     /** Key for state that should survive reconnects to the same network (see CfTransportSelector). */
     val transportKey: String? get() = networkKey
@@ -106,6 +109,15 @@ class ConnectivityTracker(private val clock: () -> Long = { System.nanoTime() / 
         if (_state.value.searchingAlternateRoute != searching) {
             _state.value = _state.value.copy(searchingAlternateRoute = searching)
         }
+    }
+
+    /** See [ConnectivitySnapshot.networkUnresponsive]; ignored for an old epoch. */
+    fun setNetworkUnresponsive(epoch: Long, unresponsive: Boolean) = synchronized(lock) {
+        val current = _state.value
+        if (current.stopped || current.epoch != epoch || current.networkUnresponsive == unresponsive) return@synchronized
+        _state.value = current.copy(networkUnresponsive = unresponsive)
+        if (unresponsive) DiagnosticLogger.event("network_unresponsive", "epoch" to epoch)
+        else DiagnosticLogger.event("network_responsive", "epoch" to epoch)
     }
 
     fun isCurrent(epoch: Long): Boolean = synchronized(lock) {

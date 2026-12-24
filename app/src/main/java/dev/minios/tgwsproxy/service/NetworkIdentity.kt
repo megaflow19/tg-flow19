@@ -9,17 +9,22 @@ import android.os.Build
 import java.net.Inet4Address
 import java.security.MessageDigest
 
-/** Keeps CfTransportSelector's per-network steps across process restarts. */
-internal class PrefsCfTransportStore(context: android.content.Context) :
+/** Keeps per-network memory (CfTransportSelector steps, DirectRouteMemory) across process restarts. */
+internal class PrefsCfTransportStore(
+    context: android.content.Context,
+    private val key: String = STEPS_KEY,
+) :
     dev.minios.tgwsproxy.proxy.CfTransportSelector.Store {
     private val prefs = context.applicationContext.getSharedPreferences("cf_transport", android.content.Context.MODE_PRIVATE)
-    override fun load(): String? = prefs.getString(KEY, null)
+    override fun load(): String? = prefs.getString(key, null)
     override fun save(value: String) {
-        prefs.edit().putString(KEY, value).apply()
+        prefs.edit().putString(key, value).apply()
     }
 
-    private companion object {
-        const val KEY = "steps"
+    companion object {
+        const val STEPS_KEY = "steps"
+        /** DirectRouteMemory: networks where direct connections time out. */
+        const val DIRECT_KEY = "direct"
     }
 }
 

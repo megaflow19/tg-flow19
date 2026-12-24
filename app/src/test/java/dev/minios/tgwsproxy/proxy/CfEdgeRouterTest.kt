@@ -127,4 +127,46 @@ class CfEdgeRouterTest {
         // DNS is still blocked, so the plan is edges only, starting after the failed one.
         assertEquals("e4", (hops.first() as Hop.Edge).ip)
     }
+
+    @Test fun timedOutEdgesAreCooledDownOnlyWhenSomethingElseWorks() {
+        var now = 1_000L
+        val r = router { now }
+        r.edgeTimedOut(net, Hop.Edge("e0", 0))
+        r.edgeTimedOut(net, Hop.Edge("e1", 1))
+        // Not penalized yet: the plan starts after the last one tried and wraps around to e0.
+        assertEquals(listOf("e2", "e3", "e4"), r.plan(net).filterIsInstance<Hop.Edge>().map { it.ip })
+        // Another edge works: the network is fine, so the two that timed out were bad. The
+        // fallbacks after the DNS address skip them now (without cooldown they would wrap to e0).
+        r.edgeWorked(net, Hop.Edge("e2", 2), afterDnsFailure = false)
+        val hops = r.plan(net)
+        assertEquals(Hop.Edge("e2", 2), hops.first())
+        assertEquals(listOf("e3", "e4"), hops.dropWhile { it != Hop.Dns }.drop(1).map { (it as Hop.Edge).ip })
+    }
+
+    @Test fun manyTimeoutsWithNothingWorkingMeanAnUnresponsiveNetworkAndNoCooldowns() {
+        var now = 1_000L
+        val r = router { now }
+        r.edgeTimedOut(net, Hop.Edge("e0", 0))
+        now += 5_000
+        r.edgeTimedOut(net, Hop.Edge("e1", 1))
+        assertFalse(r.isUnresponsive(net))
+        now += 5_000
+        r.edgeTimedOut(net, Hop.Edge("e2", 2))
+        assertTrue(r.isUnresponsive(net))
+        assertFalse(r.isUnresponsive(other))
+        // Long after, with nothing working, the timeouts prove nothing: no edge was cooled down.
+        now += CfEdgeRouter.TIMEOUT_VERDICT_MS + 1
+        assertFalse(r.isUnresponsive(net))
+        r.networkWorked(net)
+        // Cooled-down edges would be skipped; instead the plan wraps around to e0 again.
+        assertEquals(listOf("e3", "e4", "e0"), r.plan(net).filterIsInstance<Hop.Edge>().map { it.ip })
+    }
+
+    @Test fun anyWorkingRouteEndsTheUnresponsiveState() {
+        val r = router()
+        listOf("e0", "e1", "e2").forEachIndexed { i, ip -> r.edgeTimedOut(net, Hop.Edge(ip, i)) }
+        assertTrue(r.isUnresponsive(net))
+        r.networkWorked(net)
+        assertFalse(r.isUnresponsive(net))
+    }
 }

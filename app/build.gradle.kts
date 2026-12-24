@@ -22,8 +22,8 @@ android {
         minSdk = 26
         targetSdk = 35
         // Version code scheme: major*10000 + minor*100 + patch (1.0.0 -> 10000); must match update.json.
-        versionCode = 10006
-        versionName = "1.0.6"
+        versionCode = 10007
+        versionName = "1.0.7"
     }
 
     val hasPropertiesFile = File("app/keystore/signing.properties").exists()

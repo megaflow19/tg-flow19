@@ -19,6 +19,8 @@ object ProxyStats {
     val bytesDown = AtomicLong(0)
     val poolHits = AtomicInteger(0)
     val poolMisses = AtomicInteger(0)
+    /** Handshakes on the current network in the last few minutes (see RecentHandshakes). */
+    internal val recentHandshakes = RecentHandshakes()
 
     /** Timestamp (ms) when proxy was last started. 0 = not started. */
     @Volatile
@@ -36,12 +38,14 @@ object ProxyStats {
         bytesDown.set(0)
         poolHits.set(0)
         poolMisses.set(0)
+        recentHandshakes.reset()
         startedAtMs = 0L
     }
 
     fun snapshot(): StatsSnapshot {
         val started = startedAtMs
         val uptimeSec = if (started > 0) (System.currentTimeMillis() - started) / 1000 else 0L
+        val (recentTotal, recentBad) = recentHandshakes.counts()
         return StatsSnapshot(
             connectionsTotal = connectionsTotal.get(),
             connectionsActive = connectionsActive.get(),
@@ -55,6 +59,8 @@ object ProxyStats {
             poolHits = poolHits.get(),
             poolMisses = poolMisses.get(),
             uptimeSeconds = uptimeSec,
+            recentHandshakes = recentTotal,
+            recentRejected = recentBad,
         )
     }
 
@@ -88,4 +94,7 @@ data class StatsSnapshot(
     val poolHits: Int = 0,
     val poolMisses: Int = 0,
     val uptimeSeconds: Long = 0,
+    /** MTProto handshakes and rejected ones on the current network in the last minutes. */
+    val recentHandshakes: Int = 0,
+    val recentRejected: Int = 0,
 )

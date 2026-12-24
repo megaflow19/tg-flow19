@@ -42,6 +42,7 @@ import dev.minios.tgwsproxy.diagnostics.withRuntimeConnectionPreferences
 import dev.minios.tgwsproxy.proxy.CfProxyDomains
 import dev.minios.tgwsproxy.proxy.CfTransportSelector
 import dev.minios.tgwsproxy.proxy.CfEdgeRouter
+import dev.minios.tgwsproxy.proxy.DirectRouteMemory
 import dev.minios.tgwsproxy.proxy.ConnectivityTracker
 import dev.minios.tgwsproxy.proxy.ConnectivitySnapshot
 import dev.minios.tgwsproxy.proxy.NetworkStatus
@@ -309,6 +310,7 @@ class ProxyService : Service() {
 
         val runtimeId = (++runtimeGeneration).also { activeRuntimeId = it }
         CfTransportSelector.shared.attachStore(PrefsCfTransportStore(applicationContext))
+        DirectRouteMemory.shared.attachStore(PrefsCfTransportStore(applicationContext, PrefsCfTransportStore.DIRECT_KEY))
         val connectivity = ConnectivityTracker()
         runtimeConnectivity = connectivity
         serverJob = serviceScope?.launch {
@@ -775,6 +777,7 @@ class ProxyService : Service() {
                     // address, so a reconnect to home Wi-Fi forgot the port-80 workaround.
                     CfTransportSelector.shared.rekey(previous, key)
                     CfEdgeRouter.shared.rekey(previous, key)
+                    DirectRouteMemory.shared.rekey(previous, key)
                     connectivity.updateNetworkKey(network.networkHandle, key)
                     DiagnosticLogger.event(
                         "network_key_updated", "from" to previous?.takeLast(KEY_LOG_CHARS),

@@ -34,6 +34,8 @@ internal class CfEdgeRouter(
         val edgeCooldown = HashMap<String, Long>()
         /** Edges that just dropped a handshake: not tried first until then (see [edgeDropped]). */
         val edgeSuspect = HashMap<String, Long>()
+        /** Edges that timed out and await a verdict (see [edgeTimedOut]): ip to when. */
+        val timedOut = LinkedHashMap<String, Long>()
         var cursor = 0
     }
 
@@ -68,12 +70,57 @@ internal class CfEdgeRouter(
     }
 
     fun dnsWorked(networkKey: String?) = synchronized(lock) {
-        state(networkKey).dnsBlockedUntil = 0L
+        val state = state(networkKey)
+        state.dnsBlockedUntil = 0L
+        settleTimeouts(state, worked = null)
+    }
+
+    /**
+     * [hop] did not answer in time. That is what a blocked address looks like, but also what every
+     * address looks like on a network that barely passes traffic. Seen 2026-12-22 on an overloaded
+     * mobile cell (a basement with ~40 phones): 13 edges and DNS timed out within 5 minutes, and a
+     * cooldown for each would have left almost no edges once the network recovered. So the edge
+     * is moved past now, and cooled down only when something else works soon after (see
+     * [networkWorked]): then the network was fine and this address was the problem.
+     */
+    fun edgeTimedOut(networkKey: String?, hop: Hop.Edge) = synchronized(lock) {
+        val state = state(networkKey)
+        val now = clock()
+        state.timedOut.entries.removeAll { now - it.value > TIMEOUT_VERDICT_MS }
+        state.timedOut[hop.ip] = now
+        if (state.preferred == hop.ip) state.preferred = null
+        state.cursor = (hop.index + 1) % edges.size
+    }
+
+    /** A connection worked on this network by any route: edges that timed out just before were bad. */
+    fun networkWorked(networkKey: String?) = synchronized(lock) {
+        states[networkKey]?.let { settleTimeouts(it, worked = null) }
+    }
+
+    /**
+     * True while [UNRESPONSIVE_EDGES] different edges timed out within [UNRESPONSIVE_WINDOW_MS]
+     * and nothing worked since: the network itself is barely passing traffic.
+     */
+    fun isUnresponsive(networkKey: String?): Boolean = synchronized(lock) {
+        val state = states[networkKey] ?: return false
+        val now = clock()
+        state.timedOut.values.count { now - it <= UNRESPONSIVE_WINDOW_MS } >= UNRESPONSIVE_EDGES
+    }
+
+    private fun settleTimeouts(state: NetState, worked: String?) {
+        val now = clock()
+        for ((ip, at) in state.timedOut) {
+            if (ip != worked && now - at <= TIMEOUT_VERDICT_MS) {
+                state.edgeCooldown[ip] = now + EDGE_FAIL_COOLDOWN_MS
+            }
+        }
+        state.timedOut.clear()
     }
 
     /** [afterDnsFailure]: the DNS address failed at network level earlier in the same attempt. */
     fun edgeWorked(networkKey: String?, hop: Hop.Edge, afterDnsFailure: Boolean) = synchronized(lock) {
         val state = state(networkKey)
+        settleTimeouts(state, worked = hop.ip)
         state.preferred = hop.ip
         state.edgeCooldown.remove(hop.ip)
         state.edgeSuspect.remove(hop.ip)
@@ -170,6 +217,10 @@ internal class CfEdgeRouter(
         const val DNS_BLOCK_TTL_MS = 10 * 60_000L
         const val EDGE_FAIL_COOLDOWN_MS = 10 * 60_000L
         const val EDGE_SUSPECT_MS = 60_000L
+        /** A timed-out edge is cooled down only if something works within this time. */
+        const val TIMEOUT_VERDICT_MS = 2 * 60_000L
+        const val UNRESPONSIVE_EDGES = 3
+        const val UNRESPONSIVE_WINDOW_MS = 60_000L
         const val EDGE_FORBIDDEN_COOLDOWN_MS = 6 * 60 * 60_000L
         private const val MAX_NETWORKS = 16
 

@@ -20,6 +20,19 @@ class ConnectionPresentationTest {
     }
 
     @Test
+    fun unresponsiveNetworkIsShownEvenWhileOldConnectionsTrickle() {
+        val stuck = ConnectivitySnapshot(
+            network = NetworkStatus.ONLINE,
+            routes = mapOf(cf to responding),
+            searchingAlternateRoute = true,
+            networkUnresponsive = true,
+        )
+        assertEquals(ConnectionSummary.NETWORK_UNRESPONSIVE, presentConnectivity(stuck))
+        assertEquals(ConnectionSummary.WORKING, presentConnectivity(stuck.copy(networkUnresponsive = false, searchingAlternateRoute = false)))
+        assertEquals(ConnectionSummary.OFFLINE, presentConnectivity(stuck.copy(network = NetworkStatus.OFFLINE)))
+    }
+
+    @Test
     fun alternateRouteSearchIsShownUntilTelegramResponds() {
         val searching = ConnectivitySnapshot(
             network = NetworkStatus.ONLINE,

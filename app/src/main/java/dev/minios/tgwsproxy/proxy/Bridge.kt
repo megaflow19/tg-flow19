@@ -80,11 +80,30 @@ class Bridge internal constructor(
     private val cfEdgeRouter: CfEdgeRouter = CfEdgeRouter.shared,
     // Process-wide, keyed by network: TLS, split ClientHello or port 80 (see CfTransportSelector).
     private val cfTransports: CfTransportSelector = CfTransportSelector.shared,
+    // Process-wide, keyed by network: direct connections time out there (see DirectRouteMemory).
+    private val directRouteMemory: DirectRouteMemory = DirectRouteMemory.shared,
 ) {
     constructor(connectivity: ConnectivityTracker) : this(connectivity, DirectWsCircuitBreaker.shared)
 
     private val cfDnsResolver = CfDnsResolver()
     private val h2Pool = CfH2Pool(connectivity)
+    private val noRoutePause = NoRoutePause()
+
+    /** Shows "the network is barely passing traffic" while CfEdgeRouter sees that, else clears it. */
+    private fun publishNetworkHealth(epoch: Long, networkKey: String?) {
+        connectivity.setNetworkUnresponsive(epoch, cfEdgeRouter.isUnresponsive(networkKey))
+    }
+
+    /** Periodic refresh: the unresponsive state ends by itself once its timeouts age out. */
+    internal fun refreshNetworkHealth() {
+        val snapshot = connectivity.state.value
+        publishNetworkHealth(snapshot.epoch, snapshot.transportKey)
+    }
+
+    /** [e] showed the phone had no route at all on this network: pause new attempts briefly. */
+    private fun noteNoRoute(epoch: Long, e: Throwable) {
+        if (CfEdgeRouter.isLocalNetworkFailure(e) && connectivity.isCurrent(epoch)) noRoutePause.noRoute(epoch)
+    }
 
     private val DC_FAIL_COOLDOWN_MS = 30_000L
     private val WS_FAIL_TIMEOUT_MS = 2_000
@@ -280,8 +299,11 @@ class Bridge internal constructor(
                     CfEdgeRouter.Hop.Dns -> dnsFailed = true
                     is CfEdgeRouter.Hop.Edge -> {
                         connectivity.recordIfCurrent(epoch, requireInternet = true) {
-                            cfEdgeRouter.edgeFailed(networkKey, hop, forbidden = false)
+                            // A timeout is judged later: bad address or a network barely passing traffic.
+                            if (e is SocketTimeoutException) cfEdgeRouter.edgeTimedOut(networkKey, hop)
+                            else cfEdgeRouter.edgeFailed(networkKey, hop, forbidden = false)
                         }
+                        if (!probe) publishNetworkHealth(epoch, networkKey)
                         DiagnosticLogger.event(
                             "cf_edge_failed", "edge" to hop.index, "reason" to (e::class.simpleName ?: "error"),
                         )
@@ -374,6 +396,7 @@ class Bridge internal constructor(
         // directWsCircuitBreaker is deliberately kept: it is scoped to the Android network,
         // and runtime restarts on the same network must not forget a frozen direct path.
         h2Pool.reset()
+        noRoutePause.reset()
         workerRetryAfter.clear()
         activeWorkers.clear()
         activeCustomCf.clear()
@@ -432,8 +455,20 @@ class Bridge internal constructor(
             try { awaitCancellation() } finally { guard.cancel() }
         }
         try {
+            if (noRoutePause.shouldSkip(epoch)) {
+                noRoutePause.takeReport()?.let {
+                    DiagnosticLogger.event("no_route_paused", "skipped" to it, "pauseMs" to NoRoutePause.PAUSE_MS)
+                }
+                throw NoRouteException()
+            }
             withContext(Dispatchers.IO + guard.asContextElement()) {
                 connectUpstreamGuarded(dc, isMedia, config, pool, relayInit, tcpFallback, epoch, protoTag)
+            }.also {
+                noRoutePause.worked()
+                // Any working route proves the network passes traffic (see CfEdgeRouter.edgeTimedOut).
+                val networkKey = connectivity.state.value.transportKey
+                connectivity.recordIfCurrent(epoch) { cfEdgeRouter.networkWorked(networkKey) }
+                publishNetworkHealth(epoch, networkKey)
             }
         } finally {
             guard.finish()
@@ -456,9 +491,12 @@ class Bridge internal constructor(
         val mediaTag = if (isMedia) " media" else ""
         val dcKey = "$dc${if (isMedia) "m" else ""}${if (config.forceTestDc) "t" else ""}"
         var adaptiveCfFirst = false
+        var directTimesOut = false
         connectivity.recordIfCurrent(epoch) {
-            adaptiveCfFirst = !config.forceTestDc && config.autoOptimizeConnection && config.cfProxyEnabled &&
-                    directWsCircuitBreaker.isBlocked(connectivity.state.value.networkId, isMedia)
+            val adaptive = !config.forceTestDc && config.autoOptimizeConnection && config.cfProxyEnabled
+            directTimesOut = adaptive && directRouteMemory.isBlocked(connectivity.state.value.transportKey)
+            adaptiveCfFirst = directTimesOut ||
+                (adaptive && directWsCircuitBreaker.isBlocked(connectivity.state.value.networkId, isMedia))
         }
         val cfAttempted = !config.forceTestDc && config.cfProxyEnabled && (config.cfProxyFirst || adaptiveCfFirst)
 
@@ -469,6 +507,7 @@ class Bridge internal constructor(
                     "dc" to dc,
                     "media" to isMedia,
                     "route" to "cloudflare",
+                    "reason" to if (directTimesOut) "direct_times_out" else "direct_media_frozen",
                 )
             }
             DiagnosticLogger.event("upstream_attempt", "dc" to dc, "media" to isMedia, "route" to "cloudflare")
@@ -570,6 +609,7 @@ class Bridge internal constructor(
             allRedirects = false
             connectivity.recordIfCurrent(epoch, requireInternet = true) {
                 directIpFailUntil[targetIp] = now + DIRECT_IP_FAIL_COOLDOWN_MS
+                directRouteMemory.timedOut(connectivity.state.value.transportKey)
             }
             Log.w(TAG, "DC$dc$mediaTag WS timeout via $targetIp; IP cooldown enabled")
             DiagnosticLogger.failure(
@@ -581,6 +621,7 @@ class Bridge internal constructor(
             )
         } catch (e: Exception) {
             if (e is CancellationException) throw e
+            noteNoRoute(epoch, e)
             connectivity.recordIfCurrent(epoch, requireInternet = true) { ProxyStats.wsErrors.incrementAndGet() }
             allRedirects = false
             Log.w(TAG, "DC$dc$mediaTag WS connect failed: ${cfTransportErrorForLog(e)}")
@@ -838,7 +879,10 @@ class Bridge internal constructor(
             baseDomain to ws
         } catch (e: Exception) {
             if (e is CancellationException) throw e
-            if (CfEdgeRouter.isLocalNetworkFailure(e)) noRoute?.set(true)
+            if (CfEdgeRouter.isLocalNetworkFailure(e)) {
+                noRoute?.set(true)
+                noteNoRoute(epoch, e)
+            }
             record(epoch, dc, isMedia, TransportRoute.CLOUDFLARE, RoutePhase.FAILED)
             connectivity.recordIfCurrent(epoch, requireInternet = true) {
                 if (e is WsHandshakeError && e.statusCode == 429) {
@@ -910,6 +954,7 @@ class Bridge internal constructor(
             throw e
         } catch (e: Exception) {
             UpstreamSetupGuard.checkActive(e)
+            noteNoRoute(epoch, e)
             record(epoch, dc, isMedia, TransportRoute.TCP, RoutePhase.FAILED)
             Log.w(TAG, "TCP direct to DC $dc failed: ${cfTransportErrorForLog(e)}")
             DiagnosticLogger.failure("upstream_attempt_failed", e, "dc" to dc, "route" to "tcp")
@@ -1026,6 +1071,7 @@ class Bridge internal constructor(
             }
             if (meaningful && upstream.type == UpstreamType.WEBSOCKET) connectivity.recordIfCurrent(epoch) {
                 directWsCircuitBreaker.recordResponsive(connectivity.state.value.networkId, isMedia)
+                directRouteMemory.worked(connectivity.state.value.transportKey)
             }
         }
 
